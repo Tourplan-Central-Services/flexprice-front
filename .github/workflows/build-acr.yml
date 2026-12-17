@@ -1,5 +1,5 @@
 # Tourplan: build and push the flexprice-front (dashboard) image to ACR.
-# The image runs the Vite server on :3000 and reads VITE_* env vars (e.g. VITE_API_URL) at container start.
+# Dockerfile.tourplan: static build served by nginx on :8080; the API is called at /api/v1 on the same host.
 # Tags: :${{ github.sha }} (immutable) and :dev (nonprod floating lane).
 # Same pattern and org credentials as Tourplan-Central-Services/core (build-workers.yml).
 
@@ -21,7 +21,8 @@ on:
       - "tailwind.config.js"
       - "postcss.config.js"
       - "components.json"
-      - "Dockerfile"
+      - "Dockerfile.tourplan"
+      - "nginx/**"
       - ".dockerignore"
       - ".github/workflows/build-acr.yml"
   workflow_dispatch:
@@ -68,7 +69,8 @@ jobs:
               - 'tailwind.config.js'
               - 'postcss.config.js'
               - 'components.json'
-              - 'Dockerfile'
+              - 'Dockerfile.tourplan'
+              - 'nginx/**'
               - '.dockerignore'
               - '.github/workflows/build-acr.yml'
 
@@ -103,7 +105,7 @@ jobs:
       - uses: docker/build-push-action@v5
         with:
           context: .
-          file: Dockerfile
+          file: Dockerfile.tourplan
           push: true
           tags: |
             ${{ vars.AZURE_ACR_LOGIN_SERVER }}/${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG_SHA }}
