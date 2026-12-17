@@ -1,0 +1,105 @@
+# Tourplan: deploy flexprice-front to aks-platform-nonprod (namespace flexprice) after an image build on production.
+#
+# Order (.github/scripts/aks/deploy-flexprice-aks.sh, kept identical to the flexprice repo):
+# the flexprice-front Deployment only (no migration).
+#
+# Same pattern as Tourplan-Central-Services/core deploy-core-aks.yml: the cluster API admits only
+# allowlisted addresses, so the script runs through `az aks command invoke`. The manifests live in
+# cloud-infrastructure; this workflow only moves images: it sets the new tag, which rolls the pods,
+# or recycles the pods when the tag is unchanged.
+
+name: Deploy flexprice-front to AKS
+
+on:
+  workflow_run:
+    workflows:
+      - "Build and push flexprice-front image"
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Image tag in ACR (a commit SHA on production, or dev). Empty: the selected ref's commit SHA."
+        required: false
+        type: string
+
+permissions:
+  actions: read
+  id-token: write
+  contents: read
+
+# One deploy at a time; a later build queues behind a running migration rather than cancelling it.
+concurrency:
+  group: deploy-flexprice-front-aks
+  cancel-in-progress: false
+
+env:
+  AKS_RESOURCE_GROUP: platform-shared-services-nonprod
+  AKS_CLUSTER_NAME: aks-platform-nonprod
+  APPS: flexprice-front
+
+jobs:
+  resolve:
+    name: Resolve tag
+    runs-on: ubuntu-latest
+    if: |
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.head_branch == 'production' && github.event.workflow_run.conclusion == 'success')
+    outputs:
+      image_tag: ${{ steps.resolve.outputs.image_tag }}
+    steps:
+      - name: Download build targets
+        if: github.event_name == 'workflow_run'
+        uses: actions/download-artifact@v5
+        with:
+          name: deploy-targets
+          path: .
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Resolve
+        id: resolve
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            tag="${{ inputs.image_tag }}"
+            echo "image_tag=${tag:-${{ github.sha }}}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # A run where the path filter found nothing to build publishes built=false: nothing to deploy.
+          built="$(grep -E '^built=' deploy-targets.env | cut -d= -f2)"
+          tag="$(grep -E '^image_tag=' deploy-targets.env | cut -d= -f2)"
+          echo "built=$built tag=$tag"
+          if [[ "$built" == "true" ]]; then echo "image_tag=$tag" >> "$GITHUB_OUTPUT"; fi
+
+  deploy:
+    name: Deploy (${{ needs.resolve.outputs.image_tag }})
+    needs: resolve
+    if: needs.resolve.outputs.image_tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Deploy through az aks command invoke
+        working-directory: .github/scripts/aks
+        run: |
+          set -euo pipefail
+          az aks command invoke \
+            --resource-group "$AKS_RESOURCE_GROUP" \
+            --name "$AKS_CLUSTER_NAME" \
+            --file deploy-flexprice-aks.sh \
+            --command "bash deploy-flexprice-aks.sh '${{ vars.AZURE_ACR_LOGIN_SERVER }}' '${{ needs.resolve.outputs.image_tag }}' '${{ env.APPS }}'" \
+            --output json > result.json
+          jq -r '.logs' result.json
+          code="$(jq -r '.exitCode' result.json)"
+          if [[ "$code" != "0" ]]; then
+            echo "::error::deploy-flexprice-aks.sh exited $code"
+            exit 1
+          fi

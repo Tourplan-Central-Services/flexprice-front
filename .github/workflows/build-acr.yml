@@ -110,3 +110,22 @@ jobs:
             ${{ vars.AZURE_ACR_LOGIN_SERVER }}/${{ env.IMAGE_NAME }}:${{ env.TIER }}
           cache-from: type=gha,scope=${{ env.IMAGE_NAME }}
           cache-to: type=gha,mode=max,scope=${{ env.IMAGE_NAME }}
+
+  publish-deploy-targets:
+    name: Publish deploy targets
+    needs: [detect-changes, build-push]
+    if: always() && needs.detect-changes.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Compute deploy targets
+        run: |
+          {
+            if [[ "${{ needs.build-push.result }}" == "success" ]]; then echo "built=true"; else echo "built=false"; fi
+            echo "image_tag=${{ env.IMAGE_TAG_SHA }}"
+          } > deploy-targets.env
+          cat deploy-targets.env
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deploy-targets
+          path: deploy-targets.env
+          retention-days: 1
